@@ -23,7 +23,7 @@ th{color:var(--m);font-weight:500}.call{color:var(--g)}.put{color:var(--r)}.m{co
 #toasts{position:fixed;right:12px;bottom:12px;display:grid;gap:8px;z-index:9}.toast{background:var(--p);border:1px solid var(--a);border-radius:8px;padding:10px 14px;max-width:320px}
 .row{display:flex;gap:6px;margin-top:8px}.row input{flex:1}
 </style></head><body>
-<header><h1>Options Edge Scanner</h1>
+<header><h1>Options Edge Scanner · GitHub Pages</h1>
 <span id="status" class="m">Idle</span>
 <button id="notif">Enable browser alerts</button><button id="run" class="go">Start scanning</button></header>
 <main>
@@ -41,49 +41,72 @@ th{color:var(--m);font-weight:500}.call{color:var(--g)}.put{color:var(--r)}.m{co
   <label>Sound<input type="checkbox" id="sound"></label>
  </div>
  <div class="panel" style="margin-top:12px"><h2>What to scan</h2><div id="groups"></div>
-  <div class="row"><input id="custom" placeholder="Add Yahoo symbol, e.g. TATAPOWER.NS"><button id="add">Add</button></div>
+  <div class="row"><input id="custom" placeholder="Add NSE symbol (RELIANCE.NS) or crypto (BTCUSDT)"><button id="add">Add</button></div>
  </div>
 </aside>
 <section class="panel"><h2 id="count">Results</h2>
+ <p class="m">Crypto: Binance public market data. Indian stocks and indices: Yahoo Finance chart data where browser access is available. Free data may be delayed, rate-limited or unavailable.</p>
  <div style="overflow-x:auto"><table><thead><tr><th>Symbol</th><th>Setup now</th><th>Signals</th></tr></thead><tbody id="rows"></tbody></table></div>
  <p class="m" id="empty">Choose symbols and press Start scanning. Keep this page open for continuous scanning and browser alerts.</p>
 </section></main><div id="toasts"></div>
-<script src="./config.js"></script>
 <script src="./analyze.js"></script>
 <script>
-const API_BASE=(window.OE_API_BASE||"").replace(/\/+$/,"");
-const apiUrl=p=>API_BASE+p;
 const N50="ADANIENT ADANIPORTS APOLLOHOSP ASIANPAINT AXISBANK BAJAJ-AUTO BAJFINANCE BAJAJFINSV BEL BHARTIARTL CIPLA COALINDIA DRREDDY EICHERMOT ETERNAL GRASIM HCLTECH HDFCBANK HDFCLIFE HEROMOTOCO HINDALCO HINDUNILVR ICICIBANK INDUSINDBK INFY ITC JIOFIN JSWSTEEL KOTAKBANK LT M&M MARUTI NESTLEIND NTPC ONGC POWERGRID RELIANCE SBILIFE SBIN SHRIRAMFIN SUNPHARMA TATACONSUMER TATASTEEL TCS TECHM TITAN TRENT ULTRACEMCO WIPRO".split(" ").map(s=>[s+".NS",s]);
 const IDX=[["^NSEI","Nifty 50"],["^NSEBANK","Bank Nifty"]];
 const COM=[["GC=F","Gold"],["SI=F","Silver"],["CL=F","Crude Oil"],["BZ=F","Brent"],["NG=F","Natural Gas"],["HG=F","Copper"]];
-const CRY=[["BTC-USD","Bitcoin"],["ETH-USD","Ethereum"],["SOL-USD","Solana"],["GALA-USD","GALA"]];
+const CRY=[["BTCUSDT","Bitcoin"],["ETHUSDT","Ethereum"],["SOLUSDT","Solana"],["GALAUSDT","GALA"]];
 const RANGE={"5m":"1mo","15m":"1mo","30m":"1mo","1h":"3mo","1d":"1y"},SEC={"5m":300,"15m":900,"30m":1800,"1h":3600,"1d":86400};
 const $=id=>document.getElementById(id),esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const DEF={interval:"15m",days:7,minPct:100,agree:2,adx:true,slAtr:1.5,rr:2,every:5,only:false,sound:true,custom:[],sel:[...N50,...IDX,...COM,...CRY].map(x=>x[0])};
 let cfg=Object.assign({},DEF);try{Object.assign(cfg,JSON.parse(localStorage.getItem("oe")||"{}"))}catch(e){}
-if(!cfg.v2){cfg.v2=1;cfg.sel=[...new Set([...cfg.sel,"BTC-USD","ETH-USD"])]}
-const save=()=>{try{localStorage.setItem("oe",JSON.stringify(cfg))}catch(e){}syncSub()};
-let pushSub=null,syncT=null,timer=null,busy=false,results={},notified=new Set(JSON.parse(sessionStorage.getItem("oeN")||"[]"));
+if(!cfg.v3){cfg.v3=1;cfg.sel=["^NSEI","^NSEBANK","BTCUSDT","ETHUSDT","SOLUSDT","GALAUSDT"]}
+const save=()=>{try{localStorage.setItem("oe",JSON.stringify(cfg))}catch(e){}};
+let timer=null,busy=false,results={},notified=new Set(JSON.parse(sessionStorage.getItem("oeN")||"[]"));
 
 // ---------- scanning ----------
 const fmt=t=>new Date(t*1000).toLocaleString("en-IN",{timeZone:"Asia/Kolkata",day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit",hour12:false});
-const nm=s=>s.replace(".NS","");const f2=x=>x.toFixed(x>=100?1:2);
+const nm=s=>s.replace(".NS","").replace("USDT","/USDT");const f2=x=>x.toFixed(x>=100?1:2);
+const CRYPTO_SET=new Set(CRY.map(x=>x[0]));
+async function readJson(url,source){
+ const r=await fetch(url,{headers:{"Accept":"application/json"}});
+ const txt=await r.text();
+ let j;try{j=JSON.parse(txt)}catch(e){throw new Error(source+" returned non-JSON data (possibly blocked or rate-limited)")}
+ if(!r.ok)throw new Error((j&&j.error&&j.error.message)||j.error||source+" HTTP "+r.status);
+ return j;
+}
+async function getBinanceBars(symbol,interval){
+ const url=`https://data-api.binance.vision/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=1000`;
+ const rows=await readJson(url,"Binance");
+ if(!Array.isArray(rows))throw new Error("Binance returned an unexpected response");
+ const B={t:[],o:[],h:[],l:[],c:[],v:[]};
+ rows.forEach(k=>{B.t.push(Math.floor(k[0]/1000));B.o.push(+k[1]);B.h.push(+k[2]);B.l.push(+k[3]);B.c.push(+k[4]);B.v.push(+k[5])});
+ return B;
+}
+async function getYahooBars(symbol,interval){
+ const url=`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${encodeURIComponent(interval)}&range=${encodeURIComponent(RANGE[interval])}`;
+ const j=await readJson(url,"Yahoo Finance");
+ const c=j.chart&&j.chart.result&&j.chart.result[0];
+ if(!c||!c.timestamp)throw new Error((j.chart&&j.chart.error&&j.chart.error.description)||"No Yahoo candles for "+symbol);
+ const q=c.indicators.quote[0],B={t:[],o:[],h:[],l:[],c:[],v:[]};
+ c.timestamp.forEach((t,i)=>{if(q.open[i]==null||q.high[i]==null||q.low[i]==null||q.close[i]==null)return;
+  B.t.push(t);B.o.push(+q.open[i]);B.h.push(+q.high[i]);B.l.push(+q.low[i]);B.c.push(+q.close[i]);B.v.push(+(q.volume&&q.volume[i]||0))});
+ return B;
+}
 async function scanOne(sym){
- const r=await fetch(apiUrl(`/api/chart?symbol=${encodeURIComponent(sym)}&interval=${cfg.interval}&range=${RANGE[cfg.interval]}`));
- const B=await r.json();if(!r.ok)throw new Error(B.error||"fetch failed");
+ const B=CRYPTO_SET.has(sym)?await getBinanceBars(sym,cfg.interval):await getYahooBars(sym,cfg.interval);
  if(B.t.length&&B.t[B.t.length-1]+SEC[cfg.interval]>Date.now()/1000)for(const k in B)B[k].pop();
- if(B.t.length<60)throw new Error("not enough candles");
+ if(B.t.length<60)throw new Error("Not enough candles returned");
  const a=analyze(B,cfg),since=Date.now()/1000-cfg.days*86400;
  return{sigs:a.sigs.filter(s=>s.t>=since),now:a.now,fresh:a.sigs.filter(s=>s.i===a.N-1)}}
 async function scan(){
  if(busy)return;busy=true;const list=[...new Set(cfg.sel)];let done=0,q=[...list];
  $("status").textContent=`Scanning 0/${list.length}…`;
- await Promise.all(Array(6).fill(0).map(async()=>{while(q.length){const s=q.shift();
+ await Promise.all(Array(3).fill(0).map(async()=>{while(q.length){const s=q.shift();
   try{const r=await scanOne(s);results[s]=r;
    r.fresh.forEach(g=>{const k=s+g.t;if(!notified.has(k)&&g.pct>=cfg.minPct-.01){notified.add(k);
     sessionStorage.setItem("oeN",JSON.stringify([...notified]));
     notify(`${g.d>0?"BUY CALL":"BUY PUT"} ${nm(s)} ${g.pct}%`,`Entry ${f2(g.px)} · SL ${f2(g.sl)} · TGT ${f2(g.tg)} (${cfg.interval})`)}})}
-  catch(e){results[s]={err:e.message}}
+  catch(e){results[s]={err:e.message+(CRYPTO_SET.has(s)?"":" — Yahoo browser access may be blocked; try again later.")}}
   $("status").textContent=`Scanning ${++done}/${list.length}…`}}));
  busy=false;$("status").textContent="Last scan "+new Date().toLocaleTimeString("en-IN",{hour12:false});render()}
 function render(){
@@ -99,11 +122,21 @@ function render(){
   const chips=r.sigs.slice().reverse().map(g=>`<span class="chip ${g.d>0?"call":"put"}">${g.d>0?"CALL":"PUT"} ${g.pct}% · ${fmt(g.t)} · @${f2(g.px)} SL ${f2(g.sl)} TGT ${f2(g.tg)}</span>`).join("")||'<span class="m">none</span>';
   return`<tr class="${r.fresh.length?"fresh":""}"><td><b>${esc(nm(s))}</b></td><td>${now}</td><td>${chips}</td></tr>`}).join("")}
 
-// ---------- browser alerts (foreground only) ----------
+// ---------- foreground browser alerts only (no server / push service) ----------
 function toast(m){const d=document.createElement("div");d.className="toast";d.textContent=m;$("toasts").appendChild(d);setTimeout(()=>d.remove(),15000)}
 function beep(){try{const a=new AudioContext(),o=a.createOscillator();o.connect(a.destination);o.frequency.value=880;o.start();o.stop(a.currentTime+.25)}catch(e){}}
-async function notify(title,body){toast(title+" — "+body);if(cfg.sound)beep();if("Notification"in window&&Notification.permission==="granted"){try{new Notification(title,{body})}catch(e){}}}
-$("notif").onclick=async()=>{if(!("Notification"in window))return toast("Browser notifications are not supported here.");const p=await Notification.requestPermission();toast(p==="granted"?"Browser alerts enabled while this page is open.":"Notification permission was not granted.")};
+async function notify(title,body){
+ toast(title+" — "+body);
+ if(cfg.sound)beep();
+ if("Notification"in window&&Notification.permission==="granted"){
+  try{new Notification(title,{body})}catch(e){}
+ }
+}
+$("notif").onclick=async()=>{
+ if(!("Notification"in window))return toast("Notifications are not supported by this browser.");
+ const p=await Notification.requestPermission();
+ toast(p==="granted"?"Browser notifications enabled. Keep the scanner page open.":"Notification permission was not granted.")
+};
 // ---------- UI ----------
 const groups=()=>[["Nifty 50 stocks",N50],["Indices",IDX],["Commodities",COM],["Crypto (24/7)",CRY],["Added by you",cfg.custom.map(s=>[s,nm(s)])]];
 function drawGroups(){$("groups").innerHTML=groups().map(([n,it],gi)=>it.length||gi<4?`<div class="grp"><div><span>${n}</span><small><button data-g="${gi}" data-a="1">All</button> <button data-g="${gi}" data-a="0">None</button></small></div>
@@ -118,7 +151,7 @@ $("add").onclick=()=>{const s=$("custom").value.trim().toUpperCase();if(!/^[A-Z0
  el.onchange=()=>{cfg[k]=c?el.checked:el.type==="number"?+el.value:el.value;if(k==="agree")cfg[k]=+el.value;save();
   if(["interval","minPct","agree","adx","slAtr","rr","days"].includes(k)){results={};if(timer)scan()}else if(timer&&k==="every"){clearInterval(timer);timer=setInterval(scan,cfg.every*6e4)}render()}});
 $("run").onclick=()=>{if(timer){clearInterval(timer);timer=null;$("run").textContent="Start scanning";$("run").className="go";$("status").textContent="Stopped";return}
- if(Notification.permission==="default")Notification.requestPermission();
+ if("Notification"in window&&Notification.permission==="default")Notification.requestPermission();
  $("run").textContent="Stop";$("run").className="stop";scan();timer=setInterval(scan,cfg.every*6e4)};
 drawGroups();
 </script></body></html>
