@@ -1,0 +1,12 @@
+{
+  "name": "options-edge-scanner-api",
+  "version": "2.1.0",
+  "private": true,
+  "description": "API backend for Options Edge Scanner",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
